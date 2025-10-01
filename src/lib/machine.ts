@@ -1,23 +1,25 @@
 import Client from '../client'
 import {
-  ApiMachineConfig,
-  ApiMachineInit,
-  ApiMachineService,
-  ApiMachineMount,
-  ApiMachinePort,
-  ApiMachineCheck,
-  ApiMachineRestart,
-  ApiMachineGuest,
+  FlyMachineConfig,
+  FlyMachineInit,
+  FlyMachineService,
+  FlyMachineMount,
+  FlyMachinePort,
+  FlyMachineCheck,
+  FlyMachineRestart,
+  FlyMachineGuest,
   CheckStatus as ApiCheckStatus,
   CreateMachineRequest as ApiCreateMachineRequest,
   ImageRef as ApiImageRef,
-  Machine as ApiMachine,
-  StateEnum as ApiMachineState,
-  SignalRequestSignalEnum as ApiMachineSignal,
+  Machine as FlyMachine,
+  StateEnum as FlyMachineState,
+  SignalRequestSignalEnum as FlyMachineSignal,
+  FlyDuration,
 } from './types'
+import { APIResponse } from './utils'
 
 // We override the generated types from openapi spec to mark fields as non-optional
-export interface MachineConfig extends ApiMachineConfig {
+export interface MachineConfig extends FlyMachineConfig {
   // The Docker image to run
   image: string
   // Optionally one of hourly, daily, weekly, monthly. Runs machine at the given interval. Interval starts at time of machine creation
@@ -97,7 +99,7 @@ export enum MachineState {
   Destroyed = 'destroyed',
 }
 
-interface MachineMount extends ApiMachineMount {
+interface MachineMount extends FlyMachineMount {
   encrypted: boolean
   // Absolute path on the VM where the volume should be mounted. i.e. /data
   path: string
@@ -118,14 +120,14 @@ export enum ConnectionHandler {
   PROXY_PROTO = 'proxy_proto',
 }
 
-interface MachinePort extends ApiMachinePort {
+interface MachinePort extends FlyMachinePort {
   // Public-facing port number
   port: number
   // Array of connection handlers for TCP-based services.
   handlers?: ConnectionHandler[]
 }
 
-interface MachineService extends ApiMachineService {
+interface MachineService extends FlyMachineService {
   protocol: 'tcp' | 'udp'
   internal_port: number
   ports: MachinePort[]
@@ -140,18 +142,18 @@ interface MachineService extends ApiMachineService {
   }
 }
 
-interface MachineCheck extends ApiMachineCheck {
+interface MachineCheck extends FlyMachineCheck {
   // tcp or http
   type: 'tcp' | 'http'
   // The port to connect to, likely should be the same as internal_port
   port: number
   // The time between connectivity checks
-  interval: string
+  interval: FlyDuration
   // The maximum time a connection can take before being reported as failing its healthcheck
-  timeout: string
+  timeout: FlyDuration
 }
 
-interface MachineGuest extends ApiMachineGuest {
+interface MachineGuest extends FlyMachineGuest {
   cpu_kind: 'shared' | 'performance'
   cpus: number
   memory_mb: number
@@ -172,7 +174,7 @@ interface MachineImageRef extends Omit<ApiImageRef, 'labels'> {
   labels: Record<string, string> | null
 }
 
-export interface MachineResponse extends Omit<ApiMachine, 'image_ref'> {
+export interface MachineResponse extends Omit<FlyMachine, 'image_ref'> {
   id: string
   name: string
   state: MachineState
@@ -181,11 +183,11 @@ export interface MachineResponse extends Omit<ApiMachine, 'image_ref'> {
   private_ip: string
   config: {
     env: Record<string, string>
-    init: ApiMachineInit
+    init: FlyMachineInit
     mounts: MachineMount[]
     services: MachineService[]
     checks: Record<string, MachineCheck>
-    restart: ApiMachineRestart
+    restart: FlyMachineRestart
     guest: MachineGuest
     size: 'shared-cpu-1x' | 'shared-cpu-2x' | 'shared-cpu-4x'
   } & MachineConfig
@@ -215,17 +217,18 @@ export interface RestartMachineRequest extends GetMachineRequest {
 }
 
 export interface SignalMachineRequest extends GetMachineRequest {
-  signal: ApiMachineSignal
+  signal: FlyMachineSignal
 }
 
 export interface StopMachineRequest extends RestartMachineRequest {
-  signal?: ApiMachineSignal
+  signal?: FlyMachineSignal
 }
 
 export type StartMachineRequest = GetMachineRequest
 
 export interface UpdateMachineRequest extends GetMachineRequest {
   config: MachineConfig
+  lease_nonce: string
 }
 
 export type ListEventsRequest = GetMachineRequest
@@ -257,12 +260,12 @@ export interface WaitMachineRequest extends GetMachineRequest {
   instance_id?: string
   // Default timeout is 60 (seconds)
   timeout?: string
-  state?: ApiMachineState
+  state?: FlyMachineState
 }
 
 export interface WaitMachineStopRequest extends WaitMachineRequest {
   instance_id: string
-  state?: ApiMachineState.Stopped
+  state?: FlyMachineState.Stopped
 }
 
 export interface MachineVersionResponse {
@@ -302,7 +305,9 @@ export class Machine {
     this.client = client
   }
 
-  async listMachines(app_name: ListMachineRequest): Promise<MachineResponse[]> {
+  async listMachines(
+    app_name: ListMachineRequest
+  ): Promise<APIResponse<MachineResponse[]>> {
     let path: string
     if (typeof app_name === 'string') {
       path = `apps/${app_name}/machines`
@@ -312,116 +317,161 @@ export class Machine {
       const query = new URLSearchParams(params).toString()
       if (query) path += `?${query}`
     }
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async getMachine(payload: GetMachineRequest): Promise<MachineResponse> {
+  async getMachine(
+    payload: GetMachineRequest
+  ): Promise<APIResponse<MachineResponse>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async createMachine(payload: CreateMachineRequest): Promise<MachineResponse> {
+  async createMachine(
+    payload: CreateMachineRequest
+  ): Promise<APIResponse<MachineResponse>> {
     const { app_name, ...body } = payload
     const path = `apps/${app_name}/machines`
-    return await this.client.restOrThrow(path, 'POST', body)
+    return await this.client.safeRest(path, 'POST', body)
   }
 
-  async updateMachine(payload: UpdateMachineRequest): Promise<MachineResponse> {
-    const { app_name, machine_id, ...body } = payload
+  async updateMachine(
+    payload: UpdateMachineRequest
+  ): Promise<APIResponse<MachineResponse>> {
+    const { app_name, machine_id, lease_nonce, ...body } = payload
     const path = `apps/${app_name}/machines/${machine_id}`
-    return await this.client.restOrThrow(path, 'POST', body)
+    return await this.client.safeRest(path, 'POST', body, {
+      'fly-machine-lease-nonce': lease_nonce,
+    })
   }
 
-  async deleteMachine(payload: DeleteMachineRequest): Promise<OkResponse> {
+  async deleteMachine(
+    payload: DeleteMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id, force } = payload
     const query = force ? '?kill=true' : ''
     const path = `apps/${app_name}/machines/${machine_id}${query}`
-    return await this.client.restOrThrow(path, 'DELETE')
+    return await this.client.safeRest(path, 'DELETE')
   }
 
-  async startMachine(payload: StartMachineRequest): Promise<OkResponse> {
+  async startMachine(
+    payload: StartMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/start`
-    return await this.client.restOrThrow(path, 'POST')
+    return await this.client.safeRest(path, 'POST')
   }
 
-  async stopMachine(payload: StopMachineRequest): Promise<OkResponse> {
+  async stopMachine(
+    payload: StopMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id, ...body } = payload
     const path = `apps/${app_name}/machines/${machine_id}/stop`
-    return await this.client.restOrThrow(path, 'POST', {
-      signal: ApiMachineSignal.SIGTERM,
+    return await this.client.safeRest(path, 'POST', {
+      signal: FlyMachineSignal.SIGTERM,
       ...body,
     })
   }
 
-  async restartMachine(payload: RestartMachineRequest): Promise<OkResponse> {
+  async restartMachine(
+    payload: RestartMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id, ...body } = payload
     const path = `apps/${app_name}/machines/${machine_id}/restart`
-    return await this.client.restOrThrow(path, 'POST', body)
+    return await this.client.safeRest(path, 'POST', body)
   }
 
-  async signalMachine(payload: SignalMachineRequest): Promise<OkResponse> {
+  async signalMachine(
+    payload: SignalMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id, ...body } = payload
     const path = `apps/${app_name}/machines/${machine_id}/signal`
-    return await this.client.restOrThrow(path, 'POST', body)
+    return await this.client.safeRest(path, 'POST', body)
   }
 
   async listEvents(
     payload: ListEventsRequest
-  ): Promise<MachineResponse['events']> {
+  ): Promise<APIResponse<MachineResponse['events']>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/events`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
   async listVersions(
     payload: ListVersionsRequest
-  ): Promise<MachineVersionResponse[]> {
+  ): Promise<APIResponse<MachineVersionResponse[]>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/versions`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async listProcesses(payload: ListProcessesRequest): Promise<ProcessResponse> {
+  async listProcesses(
+    payload: ListProcessesRequest
+  ): Promise<APIResponse<ProcessResponse>> {
     const { app_name, machine_id, ...params } = payload
     let path = `apps/${app_name}/machines/${machine_id}/ps`
     const query = new URLSearchParams(params).toString()
     if (query) path += `?${query}`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async waitMachine(payload: WaitMachineRequest): Promise<OkResponse> {
+  async waitMachine(
+    payload: WaitMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id, ...params } = payload
     let path = `apps/${app_name}/machines/${machine_id}/wait`
     if (params.timeout?.endsWith('s'))
       params.timeout = params.timeout.slice(0, -1)
     const query = new URLSearchParams(params).toString()
     if (query) path += `?${query}`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async getLease(payload: GetLeaseRequest): Promise<LeaseResponse> {
+  async getLease(
+    payload: GetLeaseRequest
+  ): Promise<APIResponse<LeaseResponse>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/lease`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async acquireLease(payload: AcquireLeaseRequest): Promise<LeaseResponse> {
+  async acquireLease(
+    payload: AcquireLeaseRequest
+  ): Promise<APIResponse<LeaseResponse>> {
     const { app_name, machine_id, ...body } = payload
     const path = `apps/${app_name}/machines/${machine_id}/lease`
-    return await this.client.restOrThrow(path, 'POST', body)
+    return await this.client.safeRest(path, 'POST', body)
   }
 
-  async cordonMachine(payload: CordonMachineRequest): Promise<OkResponse> {
+  async deleteLease(
+    payload: DeleteLeaseRequest
+  ): Promise<APIResponse<OkResponse>> {
+    const { app_name, machine_id, nonce } = payload
+    const path = `apps/${app_name}/machines/${machine_id}/lease`
+    return await this.client.safeRest(
+      path,
+      'DELETE',
+      {},
+      {
+        'fly-machine-lease-nonce': nonce,
+      }
+    )
+  }
+
+  async cordonMachine(
+    payload: CordonMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/cordon`
-    return await this.client.restOrThrow(path, 'POST')
+    return await this.client.safeRest(path, 'POST')
   }
 
-  async uncordonMachine(payload: UncordonMachineRequest): Promise<OkResponse> {
+  async uncordonMachine(
+    payload: UncordonMachineRequest
+  ): Promise<APIResponse<OkResponse>> {
     const { app_name, machine_id } = payload
     const path = `apps/${app_name}/machines/${machine_id}/uncordon`
-    return await this.client.restOrThrow(path, 'POST')
+    return await this.client.safeRest(path, 'POST')
   }
 }

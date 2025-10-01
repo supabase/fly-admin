@@ -1,4 +1,5 @@
 import Client from '../client'
+import { APIResponse } from './utils'
 
 export type ListAppRequest = string
 
@@ -11,9 +12,43 @@ export interface ListAppResponse {
   }[]
 }
 
+export interface ListAppDetailedResponse {
+  apps: AppDetailedResponse[]
+}
+
 export type GetAppRequest = string
 
-const getAppQuery = `query($name: String!) {
+const getOrganizationAppsDetailedQuery = `query($slug: String!) {
+  organization(slug: $slug) {
+    apps {
+        nodes {
+            name
+            status
+            organization {
+                name
+                slug
+            }
+            ipAddresses {
+                nodes {
+                    type
+                    region
+                    address
+                }
+            }
+            machines {
+                nodes {
+                    id
+                    name
+                    state
+                    region
+                }
+            }
+        }
+    }
+  }
+}`
+
+const getAppDetailedQuery = `query($name: String!) {
   app(name: $name) {
       name
       status
@@ -26,6 +61,14 @@ const getAppQuery = `query($name: String!) {
           type
           region
           address
+        }
+      }
+      machines {
+        nodes {
+            id
+            name
+            state
+            region
         }
       }
   }
@@ -44,7 +87,18 @@ export interface AppResponse {
     name: string
     slug: string
   }
+}
+
+export interface AppDetailedResponse extends AppResponse {
   ipAddresses: IPAddress[]
+  machines: AppMachine[]
+}
+
+export interface AppMachine {
+  id: string
+  name: string
+  state: string
+  region: string
 }
 
 export interface IPAddress {
@@ -67,37 +121,85 @@ export class App {
     this.client = client
   }
 
-  async listApps(org_slug: ListAppRequest): Promise<ListAppResponse> {
+  async listApps(
+    org_slug: ListAppRequest
+  ): Promise<APIResponse<ListAppResponse>> {
     const path = `apps?org_slug=${org_slug}`
-    return await this.client.restOrThrow(path)
+    return await this.client.safeRest(path)
   }
 
-  async getApp(app_name: GetAppRequest): Promise<AppResponse> {
-    const path = `apps/${app_name}`
-    return await this.client.restOrThrow(path)
-  }
-
-  async getAppDetailed(app_name: GetAppRequest): Promise<AppResponse> {
-    const { app } = await this.client.gqlPostOrThrow({
-      query: getAppQuery,
-      variables: { name: app_name },
-    }) as { app: AppResponse }
-
-    const ipAddresses = app.ipAddresses as unknown as { nodes: IPAddress[] }
-
+  async listAppsDetailed(
+    org_slug: ListAppRequest
+  ): Promise<APIResponse<ListAppDetailedResponse>> {
+    const response = await this.client.safeGqlPost<
+      string,
+      { organization: any }
+    >({
+      query: getOrganizationAppsDetailedQuery,
+      variables: { slug: org_slug },
+    })
+    if (response.error) {
+      return response
+    }
     return {
-      ...app,
-      ipAddresses: ipAddresses.nodes,
+      data: parseOrgResponse(response.data.organization).apps,
+      error: undefined,
     }
   }
 
-  async createApp(payload: CreateAppRequest): Promise<void> {
-    const path = 'apps'
-    return await this.client.restOrThrow(path, 'POST', payload)
+  async getApp(app_name: GetAppRequest): Promise<APIResponse<AppResponse>> {
+    const path = `apps/${app_name}`
+    return await this.client.safeRest(path)
   }
 
-  async deleteApp(app_name: DeleteAppRequest): Promise<void> {
-    const path = `apps/${app_name}`
-    return await this.client.restOrThrow(path, 'DELETE')
+  async getAppDetailed(
+    app_name: GetAppRequest
+  ): Promise<APIResponse<AppDetailedResponse>> {
+    const response = await this.client.safeGqlPost<string, { app: any }>({
+      query: getAppDetailedQuery,
+      variables: { name: app_name },
+    })
+
+    if (response.error) {
+      return response
+    }
+
+    return {
+      data: parseAppResponse(response.data.app),
+      error: undefined,
+    }
   }
+
+  async createApp(payload: CreateAppRequest): Promise<APIResponse<void>> {
+    const path = 'apps'
+    return await this.client.safeRest(path, 'POST', payload)
+  }
+
+  async deleteApp(app_name: DeleteAppRequest): Promise<APIResponse<void>> {
+    const path = `apps/${app_name}`
+    return await this.client.safeRest(path, 'DELETE')
+  }
+}
+
+function parseAppResponse(appData: any) {
+  const ipAddresses = parseNodes<IPAddress>(appData, 'ipAddresses')
+  const machines = parseNodes<AppMachine>(appData, 'machines')
+
+  return {
+    ...appData,
+    ipAddresses,
+    machines,
+  }
+}
+
+function parseOrgResponse(orgData: any) {
+  const apps = parseNodes(orgData, 'apps').map(parseAppResponse)
+  return {
+    ...orgData,
+    apps,
+  }
+}
+
+function parseNodes<T>(data: any, key: string): T[] {
+  return data[key].nodes
 }
